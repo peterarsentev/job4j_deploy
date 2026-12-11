@@ -39,6 +39,16 @@ func TestManualProjectAndRunEndpoint(t *testing.T) {
 		t.Fatalf("unexpected project: %+v", project)
 	}
 	path := fmt.Sprintf("/api/projects/%d", project.ID)
+	if _, err := db.Exec("ALTER TABLE jobs ALTER COLUMN delivery_id SET NOT NULL"); err != nil {
+		t.Fatal(err)
+	}
+	stale := request("POST", path+"/run", "", 409)
+	if !strings.Contains(string(stale), "jobs.delivery_id") {
+		t.Fatalf("expected a stale schema diagnostic: %s", stale)
+	}
+	if _, err := db.Exec("ALTER TABLE jobs ALTER COLUMN delivery_id DROP NOT NULL"); err != nil {
+		t.Fatal(err)
+	}
 	first := request("POST", path+"/run", "", 202)
 	if second := request("POST", path+"/run", "", 202); string(first) != string(second) {
 		t.Fatalf("duplicate run: %s vs %s", first, second)
@@ -49,6 +59,14 @@ func TestManualProjectAndRunEndpoint(t *testing.T) {
 	}
 	request("GET", fmt.Sprintf("/api/jobs/%d/log?tail=1", result["job_id"]), "", 200)
 	request("GET", path+"/webhook", "", 404)
+	plan := deployment{Manual: true, ComposeFile: filepath.Join(t.TempDir(), "missing", "compose.yaml"), ComposeProject: project.ComposeProject}
+	if err := db.savePlan(context.Background(), result["job_id"], plan); err != nil {
+		t.Fatal(err)
+	}
+	logFailure := request("GET", path+"/logs", "", 502)
+	if !strings.Contains(string(logFailure), "Docker Compose") || strings.Contains(string(logFailure), "request failed") {
+		t.Fatalf("expected a Compose diagnostic: %s", logFailure)
+	}
 }
 
 func TestManualComposeRunAndUpdate(t *testing.T) {

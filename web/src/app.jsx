@@ -87,13 +87,14 @@ function Log({ title, text, empty }) {
   </div>;
 }
 
-function ProjectRuns({ project, token, onBusyChange }) {
+function ProjectRuns({ project, token, onBusyChange, launchError, clearLaunchError }) {
   const [jobs, setJobs] = useState([]);
   const [selectedJob, setSelectedJob] = useState(null);
   const [buildLog, setBuildLog] = useState("");
   const [containerLog, setContainerLog] = useState("");
   const [error, setError] = useState("");
   const [pollError, setPollError] = useState("");
+  const [containerError, setContainerError] = useState("");
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
 
@@ -120,10 +121,18 @@ function ProjectRuns({ project, token, onBusyChange }) {
           if (!controller.signal.aborted) setBuildLog(build);
         }
         if (project.repository_ssh && latest && (latest.stage === "deploy" || !activeJob(latest)) && !selectedJob) {
-          const output = await api(token, `/api/projects/${project.id}/logs`, options);
-          if (!controller.signal.aborted) setContainerLog(output);
+          try {
+            const output = await api(token, `/api/projects/${project.id}/logs`, options);
+            if (!controller.signal.aborted) {
+              setContainerLog(output);
+              setContainerError("");
+            }
+          } catch (failure) {
+            if (!controller.signal.aborted) setContainerError(failure.message);
+          }
         } else if (!controller.signal.aborted) {
           setContainerLog("");
+          setContainerError("");
         }
         if (!controller.signal.aborted) setPollError("");
       } catch (failure) {
@@ -140,6 +149,7 @@ function ProjectRuns({ project, token, onBusyChange }) {
   async function run() {
     setBusy(true);
     setError("");
+    clearLaunchError(project.id);
     try {
       const { job_id: id } = await api(token, `/api/projects/${project.id}/run`, { method: "POST" });
       setJobs((current) => current.some((entry) => entry.id === id) ? current :
@@ -161,7 +171,8 @@ function ProjectRuns({ project, token, onBusyChange }) {
       <h2>{project.name || project.github_repository}<small>{project.repository_ssh || project.github_repository}</small></h2>
       <RunButton disabled={!project.enabled} running={busy || activeJob(latest)} onRun={run} />
     </div>
-    {(error || pollError) && <p className="error" role="alert">{error || pollError}</p>}
+    {(error || launchError) && <Log title="Ошибка запуска" text={error || launchError} />}
+    {pollError && <Log title="Ошибка чтения журнала запуска" text={pollError} />}
     {viewed ? <>
       <div className="run-status" aria-live="polite">
         <span className={`status ${viewed.status}`}>{states[viewed.status] ?? viewed.status}</span>
@@ -174,6 +185,7 @@ function ProjectRuns({ project, token, onBusyChange }) {
       {viewed.detail && <p>{viewed.detail}</p>}
       <Log key={viewed.id} title={`Лог запуска #${viewed.id}`} text={buildLog} empty="Ожидаем вывод…" />
       {containerLog && <Log title="Логи контейнеров" text={containerLog} />}
+      {containerError && <Log title="Ошибка чтения логов контейнеров" text={containerError} />}
       {jobs.length > 1 && <details>
         <summary>История запусков</summary>
         <ul className="history">{jobs.map((entry) => <li key={entry.id}>
@@ -192,12 +204,16 @@ function App() {
   const [selected, setSelected] = useState(null);
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState("");
+  const [launchErrors, setLaunchErrors] = useState({});
   const [busy, setBusy] = useState({});
   const [refreshKey, setRefreshKey] = useState(0);
 
   const setProjectBusy = React.useCallback((id, running) => {
     setBusy((current) => current[id] === running ? current : { ...current, [id]: running });
   }, []);
+  function clearLaunchError(id) {
+    setLaunchErrors((current) => ({ ...current, [id]: "" }));
+  }
 
   async function signIn(event) {
     event.preventDefault();
@@ -223,21 +239,21 @@ function App() {
   async function runFromList(project) {
     setSelected(project.id);
     setAdding(false);
-    setError("");
+    clearLaunchError(project.id);
     setProjectBusy(project.id, true);
     try {
       await api(token, `/api/projects/${project.id}/run`, { method: "POST" });
       setRefreshKey((value) => value + 1);
     } catch (failure) {
       setProjectBusy(project.id, false);
-      setError(failure.message);
+      setLaunchErrors((current) => ({ ...current, [project.id]: failure.message }));
     }
   }
 
   const project = projects.find((item) => item.id === selected);
   return <main>
     <header><h1>Job4j Deploy</h1>{token && <button onClick={() => {
-      setToken(""); setSelected(null); setProjects([]); setAdding(false); setBusy({}); setError("");
+      setToken(""); setSelected(null); setProjects([]); setAdding(false); setBusy({}); setError(""); setLaunchErrors({});
     }}>Выйти</button>}</header>
     {error && <p className="error" role="alert">{error}</p>}
     {!token ? <section className="card login"><h2>Вход оператора</h2><form onSubmit={signIn}>
@@ -259,7 +275,8 @@ function App() {
         {!projects.length && <p>Подключённых репозиториев пока нет.</p>}
       </section>
       {adding && <ProjectForm onSave={save} onClose={() => setAdding(false)} />}
-      {project && !adding && <ProjectRuns key={`${project.id}:${refreshKey}`} project={project} token={token} onBusyChange={setProjectBusy} />}
+      {project && !adding && <ProjectRuns key={`${project.id}:${refreshKey}`} project={project} token={token} onBusyChange={setProjectBusy}
+        launchError={launchErrors[project.id]} clearLaunchError={clearLaunchError} />}
     </>}
   </main>;
 }

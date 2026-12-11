@@ -61,7 +61,7 @@ func runJob(ctx context.Context, db *store, host serverConfig, next job, recover
 	cfg = host.runtime(cfg)
 	out, err := openJobLog(cfg.DataDir, next.ID)
 	if err != nil {
-		return err
+		return fmt.Errorf("open log for job %d: %w", next.ID, err)
 	}
 	defer out.Close()
 	var result outcome

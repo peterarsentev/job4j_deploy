@@ -36,7 +36,7 @@ func registerPanel(mux *http.ServeMux, db *store, host serverConfig, token strin
 	api("GET /api/projects", func(w http.ResponseWriter, r *http.Request) {
 		projects, err := db.projects(r.Context())
 		if err != nil {
-			panelError(w, err)
+			panelError(w, "загрузить проекты", err)
 			return
 		}
 		for i := range projects {
@@ -89,7 +89,7 @@ func registerPanel(mux *http.ServeMux, db *store, host serverConfig, token strin
 		case errors.Is(err, errImageInUse), errors.As(err, &pgError) && pgError.Code == "23505":
 			http.Error(w, "repository, Compose project or image is already registered", http.StatusConflict)
 		case err != nil:
-			panelError(w, err)
+			panelError(w, "сохранить проект", err)
 		default:
 			writeJSON(w, http.StatusOK, saved)
 		}
@@ -107,7 +107,7 @@ func registerPanel(mux *http.ServeMux, db *store, host serverConfig, token strin
 			return
 		}
 		if err != nil {
-			panelError(w, err)
+			panelError(w, "поставить запуск в очередь", err)
 			return
 		}
 		writeJSON(w, http.StatusAccepted, map[string]int64{"job_id": jobID})
@@ -119,7 +119,7 @@ func registerPanel(mux *http.ServeMux, db *store, host serverConfig, token strin
 		}
 		cfg, err := db.project(r.Context(), id)
 		if err != nil {
-			panelError(w, err)
+			panelError(w, "загрузить настройки webhook", err)
 			return
 		}
 		if len(secret) == 0 || cfg.RepositorySSH != "" {
@@ -145,7 +145,7 @@ func registerPanel(mux *http.ServeMux, db *store, host serverConfig, token strin
 			FROM jobs j LEFT JOIN notifications n ON n.job_id = j.id
 			WHERE j.project_id = $1 ORDER BY j.id DESC LIMIT 50`, id)
 		if err != nil {
-			panelError(w, err)
+			panelError(w, "загрузить историю запусков", err)
 			return
 		}
 		defer rows.Close()
@@ -162,13 +162,13 @@ func registerPanel(mux *http.ServeMux, db *store, host serverConfig, token strin
 		for rows.Next() {
 			var j entry
 			if err := rows.Scan(&j.ID, &j.SHA, &j.Stage, &j.Status, &j.Detail, &j.Created, &j.Notification); err != nil {
-				panelError(w, err)
+				panelError(w, "прочитать запись о запуске", err)
 				return
 			}
 			jobs = append(jobs, j)
 		}
 		if err := rows.Err(); err != nil {
-			panelError(w, err)
+			panelError(w, "прочитать историю запусков", err)
 			return
 		}
 		writeJSON(w, http.StatusOK, jobs)
@@ -184,7 +184,7 @@ func registerPanel(mux *http.ServeMux, db *store, host serverConfig, token strin
 				var pending bool
 				err := db.QueryRowContext(r.Context(), "SELECT EXISTS(SELECT 1 FROM jobs WHERE id = $1 AND status IN ('queued', 'running'))", id).Scan(&pending)
 				if err != nil {
-					panelError(w, err)
+					panelError(w, "проверить состояние запуска", err)
 					return
 				}
 				if pending {
@@ -196,7 +196,7 @@ func registerPanel(mux *http.ServeMux, db *store, host serverConfig, token strin
 			return
 		}
 		if err != nil {
-			panelError(w, err)
+			panelError(w, "открыть файл лога запуска", err)
 			return
 		}
 		defer file.Close()
@@ -222,12 +222,20 @@ func registerPanel(mux *http.ServeMux, db *store, host serverConfig, token strin
 			return
 		}
 		if err != nil {
-			panelError(w, err)
+			panelError(w, "найти последний запуск Compose", err)
 			return
 		}
 		var tail panelLogTail
 		if err := plan.manualCommand(r.Context(), 5*time.Second, &tail, "logs", "--no-color", "--tail", "60"); err != nil {
-			panelError(w, err)
+			if r.Context().Err() != nil {
+				return
+			}
+			log.Printf("read Compose logs for project %d: %v", id, err)
+			detail := strings.TrimSpace(string(tail.data))
+			if detail == "" {
+				detail = err.Error()
+			}
+			http.Error(w, "Docker Compose не смог прочитать логи контейнеров.\n"+detail, http.StatusBadGateway)
 			return
 		}
 		w.Write(tail.data)
@@ -271,11 +279,20 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 	json.NewEncoder(w).Encode(value)
 }
 
-func panelError(w http.ResponseWriter, err error) {
+func panelError(w http.ResponseWriter, operation string, err error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
-	log.Printf("panel request: %v", err)
-	http.Error(w, "request failed", http.StatusInternalServerError)
+	log.Printf("panel: %s: %v", operation, err)
+	message := "Не удалось " + operation + "."
+	var pgError *pgconn.PgError
+	if errors.As(err, &pgError) {
+		if pgError.Code == "23502" && pgError.TableName == "jobs" && pgError.ColumnName == "delivery_id" {
+			http.Error(w, message+" Схема PostgreSQL устарела: jobs.delivery_id требует значение, а ручной Run создаёт задание без webhook.", http.StatusConflict)
+			return
+		}
+		message += " PostgreSQL SQLSTATE " + pgError.Code + "."
+	}
+	http.Error(w, message+" Подробности в .local/deploy.log на хосте.", http.StatusInternalServerError)
 }
