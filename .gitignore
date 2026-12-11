@@ -1,0 +1,7 @@
+/.local/
+/config.json
+/.env
+/job4j-deploy
+/job4j-deploy.exe
+/web/dist/
+/web/node_modules/

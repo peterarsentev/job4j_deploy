@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+umask 077
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+root="$(pwd -P)"
+runtime="$root/.local"
+binary="$root/job4j-deploy"
+config="$root/.env"
+pid_file="$runtime/deploy.pid"
+log_file="$runtime/deploy.log"
+staging=""
+
+usage() {
+    cat <<'EOF'
+Usage: bash deploy <command>
+
+  up       Build the React panel and Go binary, then start or restart the service
+  status  Show the service PID and log path
+  stop    Stop the service and wait for it to exit
+EOF
+}
+
+read_pid() {
+    local pid
+    [[ -f "$pid_file" ]] || return 1
+    IFS= read -r pid < "$pid_file" || return 1
+    [[ "$pid" =~ ^[1-9][0-9]*$ && "/proc/$pid/exe" -ef "$binary" ]] || return 1
+    printf '%s\n' "$pid"
+}
+
+stop_application() {
+    local pid
+    if pid="$(read_pid)"; then
+        if ! kill -TERM "$pid" && read_pid >/dev/null; then
+            return 1
+        fi
+        for ((attempt = 0; attempt < 30; attempt++)); do
+            read_pid >/dev/null || break
+            sleep 1
+        done
+        if read_pid >/dev/null; then
+            printf 'Service PID %s is still stopping. See %s\n' "$pid" "$log_file" >&2
+            return 1
+        fi
+    fi
+    rm -f -- "$pid_file"
+}
+
+up() {
+    local dependency
+    for dependency in go node npm git docker curl nohup; do
+        command -v "$dependency" >/dev/null || {
+            printf 'Required command is missing: %s\n' "$dependency" >&2
+            return 1
+        }
+    done
+    docker compose version >/dev/null
+    docker info >/dev/null
+
+    staging="$(mktemp -d "$runtime/deploy-build.XXXXXXXX")"
+    trap 'rm -rf -- "$staging"' EXIT
+
+    local -a build_env=(env -u JOB4J_WEBHOOK_SECRET -u JOB4J_ADMIN_TOKEN -u JOB4J_TELEGRAM_TOKEN -u JOB4J_POSTGRES_DSN)
+    "${build_env[@]}" CGO_ENABLED=0 go build -mod=readonly -o "$staging/job4j-deploy" . 9>&-
+
+    local settings
+    settings="$("$staging/job4j-deploy" --check-config "$config")"
+    local ready_url="${settings%%$'\n'*}" ui_dir="${settings#*$'\n'}"
+
+    "${build_env[@]}" npm --prefix web ci --no-audit --no-fund 9>&-
+    "${build_env[@]}" npm --prefix web run build -- "$staging/web" 9>&-
+
+    stop_application
+    mkdir -p -- "$ui_dir"
+    install -m 0644 "$staging/web/index.html" "$staging/web/app.js" "$staging/web/app.css" "$ui_dir/"
+    mv -f -- "$staging/job4j-deploy" "$binary"
+
+    nohup "$binary" "$config" >>"$log_file" 2>&1 < /dev/null 9>&- &
+    local pid=$!
+    printf '%s\n' "$pid" > "$pid_file"
+    for ((attempt = 0; attempt < 65; attempt++)); do
+        if ! kill -0 "$pid" 2>/dev/null; then
+            rm -f -- "$pid_file"
+            break
+        fi
+        if read_pid >/dev/null &&
+            [[ "$(curl --noproxy '*' --silent --max-time 1 --output /dev/null --write-out '%{http_code}' "$ready_url")" == 204 ]]; then
+            printf 'Job4j Deploy is ready at %s\nLog: %s\n' "${ready_url%/readyz}" "$log_file"
+            return 0
+        fi
+        sleep 1
+    done
+    printf 'Job4j Deploy did not become ready. See %s\n' "$log_file" >&2
+    return 1
+}
+
+case "${1:-}" in
+    up|stop)
+        command -v flock >/dev/null || { printf 'Required command is missing: flock\n' >&2; exit 1; }
+        mkdir -p -- "$runtime"
+        exec 9>"$runtime/deploy.lock"
+        flock 9
+        if [[ "$1" == up ]]; then
+            up
+        else
+            stop_application
+        fi
+        ;;
+    status)
+        if pid="$(read_pid)"; then
+            printf 'Job4j Deploy is running (PID %s)\nLog: %s\n' "$pid" "$log_file"
+        else
+            printf 'Job4j Deploy is stopped\n'
+            exit 1
+        fi
+        ;;
+    -h|--help|help)
+        usage
+        ;;
+    *)
+        usage >&2
+        exit 1
+        ;;
+esac

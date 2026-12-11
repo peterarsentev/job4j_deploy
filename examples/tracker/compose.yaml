@@ -1,0 +1,6 @@
+services:
+  tracker:
+    image: ${DEPLOY_IMAGE:?DEPLOY_IMAGE is required}
+    ports:
+      - "127.0.0.1:18081:8080"
+    restart: unless-stopped
