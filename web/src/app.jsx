@@ -33,9 +33,9 @@ function ProjectForm({ onSave, onClose }) {
 
   return <section className="card">
     <div className="section-title"><h2>Подключить репозиторий</h2><button onClick={onClose}>Закрыть</button></div>
-    <form onSubmit={submit}>
+    <form onSubmit={submit} aria-busy={busy}>
       <div className="form-grid">
-        <Field label="Имя проекта" placeholder="CodeShare" value={name} onChange={setName} maxLength={100} required />
+        <Field label="Имя проекта" placeholder="CodeShare" value={name} onChange={setName} maxLength={100} autoFocus required />
         <Field label="SSH-ссылка на репозиторий" placeholder="git@github.com:job4j/job4j_codeshare.git"
           value={repository} onChange={setRepository} autoCapitalize="off" spellCheck={false} required />
       </div>
@@ -66,9 +66,9 @@ function activeJob(job) {
   return job?.status === "queued" || job?.status === "running";
 }
 
-function RunButton({ disabled, onRun }) {
-  return <button className="primary" type="button" disabled={disabled} onClick={onRun}>
-    <span aria-hidden="true">▶</span> Run
+function RunButton({ disabled, running, onRun }) {
+  return <button className="primary" type="button" disabled={disabled || running} onClick={onRun}>
+    {running ? "Запуск…" : <><span aria-hidden="true">▶</span> Run</>}
   </button>;
 }
 
@@ -159,7 +159,7 @@ function ProjectRuns({ project, token, onBusyChange }) {
   return <section className="card">
     <div className="section-title">
       <h2>{project.name || project.github_repository}<small>{project.repository_ssh || project.github_repository}</small></h2>
-      <RunButton disabled={!project.enabled || busy || activeJob(latest)} onRun={run} />
+      <RunButton disabled={!project.enabled} running={busy || activeJob(latest)} onRun={run} />
     </div>
     {(error || pollError) && <p className="error" role="alert">{error || pollError}</p>}
     {viewed ? <>
@@ -245,7 +245,7 @@ function App() {
       <button className="primary">Войти</button>
     </form></section> : <>
       <section className="card">
-        <div className="section-title"><h2>Репозитории</h2><button className="primary" onClick={() => setAdding(true)}>Подключить репозиторий</button></div>
+        <div className="section-title"><h2>Репозитории</h2>{!adding && <button className="primary" onClick={() => setAdding(true)}>Подключить репозиторий</button>}</div>
         <nav className="projects" aria-label="Репозитории">
           {projects.map((item) => <div key={item.id} className="project-row">
             <button type="button" className="project-link" aria-pressed={item.id === selected}
@@ -253,7 +253,7 @@ function App() {
               <strong>{item.name || item.github_repository}</strong>
               {item.name && <span>{item.github_repository}</span>}
             </button>
-            <RunButton disabled={!item.enabled || (item.id === selected && Boolean(busy[item.id]))} onRun={() => runFromList(item)} />
+            <RunButton disabled={!item.enabled} running={item.id === selected && Boolean(busy[item.id])} onRun={() => runFromList(item)} />
           </div>)}
         </nav>
         {!projects.length && <p>Подключённых репозиториев пока нет.</p>}

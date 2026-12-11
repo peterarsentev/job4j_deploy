@@ -20,11 +20,14 @@ func TestPanelServesOnlyBuiltAssets(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	registerPanel(mux, nil, serverConfig{UIDir: dir}, "local-test", nil)
-	for route, status := range map[string]int{"/": 200, "/app.js": 200, "/app.css": 200, "/config.json": 404} {
+	for route, status := range map[string]int{"/": 200, "/app.js?v=test": 200, "/app.css?v=test": 200, "/config.json": 404} {
 		out := httptest.NewRecorder()
 		mux.ServeHTTP(out, httptest.NewRequest("GET", route, nil))
 		if out.Code != status {
 			t.Fatalf("%s: got %d, want %d", route, out.Code, status)
+		}
+		if status == http.StatusOK && out.Header().Get("Cache-Control") != "no-cache" {
+			t.Errorf("%s: expected cache revalidation", route)
 		}
 	}
 }

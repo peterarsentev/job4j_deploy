@@ -234,6 +234,7 @@ func registerPanel(mux *http.ServeMux, db *store, host serverConfig, token strin
 	})
 	for route, file := range map[string]string{"/{$}": "index.html", "/app.js": "app.js", "/app.css": "app.css"} {
 		mux.HandleFunc("GET "+route, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-cache")
 			http.ServeFile(w, r, filepath.Join(host.UIDir, file))
 		})
 	}
