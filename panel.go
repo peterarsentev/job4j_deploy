@@ -63,13 +63,23 @@ func registerPanel(mux *http.ServeMux, db *store, host serverConfig, token strin
 				return
 			}
 		}
-		if err := cfg.validate(); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		if _, err := host.prepare(cfg); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
+		if cfg.RepositorySSH != "" || cfg.Name != "" {
+			manual, err := manualProject(cfg.Name, cfg.RepositorySSH)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			manual.ID = cfg.ID
+			cfg = manual
+		} else {
+			if err := cfg.validate(); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if _, err := host.prepare(cfg); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
 		}
 		saved, err := db.saveProject(r.Context(), cfg)
 		var pgError *pgconn.PgError
@@ -86,6 +96,22 @@ func registerPanel(mux *http.ServeMux, db *store, host serverConfig, token strin
 	}
 	api("POST /api/projects", save)
 	api("PUT /api/projects/{id}", save)
+	api("POST /api/projects/{id}/run", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := parseID(w, r)
+		if !ok {
+			return
+		}
+		jobID, err := db.enqueue(r.Context(), id)
+		if errors.Is(err, errProjectDisabled) {
+			http.Error(w, "project is disabled", http.StatusConflict)
+			return
+		}
+		if err != nil {
+			panelError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]int64{"job_id": jobID})
+	})
 	api("GET /api/projects/{id}/webhook", func(w http.ResponseWriter, r *http.Request) {
 		id, ok := parseID(w, r)
 		if !ok {
@@ -94,6 +120,10 @@ func registerPanel(mux *http.ServeMux, db *store, host serverConfig, token strin
 		cfg, err := db.project(r.Context(), id)
 		if err != nil {
 			panelError(w, err)
+			return
+		}
+		if len(secret) == 0 || cfg.RepositorySSH != "" {
+			http.NotFound(w, r)
 			return
 		}
 		path := "/webhooks/github/" + cfg.GitHubRepo
@@ -150,6 +180,18 @@ func registerPanel(mux *http.ServeMux, db *store, host serverConfig, token strin
 		}
 		file, err := os.Open(filepath.Join(host.DataDir, "logs", fmt.Sprintf("%d.log", id)))
 		if errors.Is(err, os.ErrNotExist) {
+			if r.URL.Query().Get("tail") == "1" {
+				var pending bool
+				err := db.QueryRowContext(r.Context(), "SELECT EXISTS(SELECT 1 FROM jobs WHERE id = $1 AND status IN ('queued', 'running'))", id).Scan(&pending)
+				if err != nil {
+					panelError(w, err)
+					return
+				}
+				if pending {
+					w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+					return
+				}
+			}
 			http.NotFound(w, r)
 			return
 		}
@@ -159,13 +201,58 @@ func registerPanel(mux *http.ServeMux, db *store, host serverConfig, token strin
 		}
 		defer file.Close()
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		if r.URL.Query().Get("tail") == "1" {
+			info, err := file.Stat()
+			if err == nil && info.Size() > panelLogLimit {
+				file.Seek(-panelLogLimit, io.SeekEnd)
+			}
+			io.Copy(w, io.LimitReader(file, panelLogLimit))
+			return
+		}
 		io.Copy(w, io.LimitReader(file, maxJobLog))
+	})
+	api("GET /api/projects/{id}/logs", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := parseID(w, r)
+		if !ok {
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		plan, err := db.latestManualPlan(r.Context(), id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return
+		}
+		if err != nil {
+			panelError(w, err)
+			return
+		}
+		var tail panelLogTail
+		if err := plan.manualCommand(r.Context(), 5*time.Second, &tail, "logs", "--no-color", "--tail", "60"); err != nil {
+			panelError(w, err)
+			return
+		}
+		w.Write(tail.data)
 	})
 	for route, file := range map[string]string{"/{$}": "index.html", "/app.js": "app.js", "/app.css": "app.css"} {
 		mux.HandleFunc("GET "+route, func(w http.ResponseWriter, r *http.Request) {
 			http.ServeFile(w, r, filepath.Join(host.UIDir, file))
 		})
 	}
+}
+
+const panelLogLimit = 128 << 10
+
+type panelLogTail struct{ data []byte }
+
+func (tail *panelLogTail) Write(p []byte) (int, error) {
+	if len(p) >= panelLogLimit {
+		tail.data = append(tail.data[:0], p[len(p)-panelLogLimit:]...)
+	} else {
+		if excess := len(tail.data) + len(p) - panelLogLimit; excess > 0 {
+			tail.data = tail.data[:copy(tail.data, tail.data[excess:])]
+		}
+		tail.data = append(tail.data, p...)
+	}
+	return len(p), nil
 }
 
 func parseID(w http.ResponseWriter, r *http.Request) (int64, bool) {

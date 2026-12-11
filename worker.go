@@ -72,6 +72,9 @@ func runJob(ctx context.Context, db *store, host serverConfig, next job, recover
 				return err
 			}
 			result = outcome{status: "failed", detail: "interrupted deployment has no saved plan", rollback: "manual intervention required"}
+		} else if plan.Manual {
+			fmt.Fprintln(out, "Continuing an interrupted Compose start")
+			result = activateManual(ctx, plan, out)
 		} else {
 			result = completeDeployment(ctx, db, next, plan, out, true)
 		}
@@ -79,10 +82,12 @@ func runJob(ctx context.Context, db *store, host serverConfig, next job, recover
 		switch {
 		case !cfg.Enabled:
 			result = outcome{status: "skipped", detail: "project is disabled"}
+		case cfg.RepositorySSH != "":
+			result, err = releaseManually(ctx, db, cfg, &next, out)
 		default:
 			cfg, err = host.prepare(cfg)
 			if err == nil {
-				result, err = release(ctx, db, cfg, next, out)
+				result, err = release(ctx, db, cfg, &next, out)
 			}
 		}
 		if err != nil {
@@ -102,8 +107,8 @@ func runJob(ctx context.Context, db *store, host serverConfig, next job, recover
 	return nil
 }
 
-func release(ctx context.Context, db *store, cfg config, next job, out io.Writer) (outcome, error) {
-	if !commitSHA.MatchString(next.SHA) {
+func release(ctx context.Context, db *store, cfg config, next *job, out io.Writer) (outcome, error) {
+	if next.SHA != "" && !commitSHA.MatchString(next.SHA) {
 		return outcome{}, errors.New("invalid queued commit SHA")
 	}
 	workspace, err := os.MkdirTemp(cfg.DataDir, "build-")
@@ -124,6 +129,12 @@ func release(ctx context.Context, db *store, cfg config, next job, out io.Writer
 		"rev-parse", "refs/remotes/origin/main")
 	if err != nil {
 		return outcome{}, err
+	}
+	if next.SHA == "" {
+		next.SHA = clonedHead
+		if err := db.revision(ctx, next.ID, next.SHA); err != nil {
+			return outcome{}, err
+		}
 	}
 	if clonedHead != next.SHA {
 		return outcome{status: "skipped", detail: "main has advanced since this delivery"}, nil
@@ -210,7 +221,7 @@ func release(ctx context.Context, db *store, cfg config, next job, out io.Writer
 		return outcome{}, err
 	}
 	next.Stage = "deploy"
-	return completeDeployment(ctx, db, next, plan, out, false), nil
+	return completeDeployment(ctx, db, *next, plan, out, false), nil
 }
 func pathInWorkspace(workspace, path string) (string, error) {
 	root, err := filepath.EvalSymlinks(workspace)

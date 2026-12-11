@@ -12,12 +12,43 @@ import (
 type store struct{ *sql.DB }
 
 var errPlanMissing = sql.ErrNoRows
+var errProjectDisabled = errors.New("project is disabled")
 
 type job struct {
 	ID        int64
 	SHA       string
 	ProjectID int64
 	Stage     string
+}
+
+func (s *store) enqueue(ctx context.Context, projectID int64) (int64, error) {
+	tx, err := s.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var enabled bool
+	if err := tx.QueryRowContext(ctx, "SELECT enabled FROM projects WHERE id = $1 FOR UPDATE", projectID).Scan(&enabled); err != nil {
+		return 0, err
+	}
+	if !enabled {
+		return 0, errProjectDisabled
+	}
+	var id int64
+	err = tx.QueryRowContext(ctx, `
+		SELECT id FROM jobs WHERE project_id = $1 AND status IN ('queued', 'running') ORDER BY id DESC LIMIT 1`, projectID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = tx.QueryRowContext(ctx, "INSERT INTO jobs(project_id, sha) VALUES ($1, '') RETURNING id", projectID).Scan(&id)
+	}
+	if err != nil {
+		return 0, err
+	}
+	return id, tx.Commit()
+}
+
+func (s *store) revision(ctx context.Context, jobID int64, sha string) error {
+	_, err := s.ExecContext(ctx, "UPDATE jobs SET sha = $1 WHERE id = $2", sha, jobID)
+	return err
 }
 
 func (s *store) accept(ctx context.Context, deliveryID, sha string, projectID int64) (bool, error) {
@@ -89,10 +120,27 @@ func (s *store) savePlan(ctx context.Context, id int64, plan deployment) error {
 	if _, err := tx.ExecContext(ctx, "INSERT INTO deployments (job_id, plan) VALUES ($1, $2)", id, raw); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, "UPDATE jobs SET stage = 'deploy', image_id = $1 WHERE id = $2", plan.Images[0].NewID, id); err != nil {
+	imageID := ""
+	if len(plan.Images) != 0 {
+		imageID = plan.Images[0].NewID
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE jobs SET stage = 'deploy', image_id = $1 WHERE id = $2", imageID, id); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+func (s *store) latestManualPlan(ctx context.Context, projectID int64) (deployment, error) {
+	var raw []byte
+	var plan deployment
+	err := s.QueryRowContext(ctx, `
+		SELECT d.plan FROM deployments d JOIN jobs j ON j.id = d.job_id
+		WHERE j.project_id = $1 AND d.plan->>'Manual' = 'true'
+		ORDER BY d.job_id DESC LIMIT 1`, projectID).Scan(&raw)
+	if err != nil {
+		return plan, err
+	}
+	return plan, json.Unmarshal(raw, &plan)
 }
 
 func (s *store) plan(ctx context.Context, id int64) (deployment, error) {

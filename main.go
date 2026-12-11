@@ -72,7 +72,9 @@ func run(cfg serverConfig) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /webhooks/github/{owner}/{repository}", webhook(db, []byte(cfg.WebhookSecret)))
+	if cfg.WebhookSecret != "" {
+		mux.HandleFunc("POST /webhooks/github/{owner}/{repository}", webhook(db, []byte(cfg.WebhookSecret)))
+	}
 	registerPanel(mux, db, cfg, cfg.AdminToken, []byte(cfg.WebhookSecret))
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		if err := db.PingContext(r.Context()); err != nil {

@@ -19,10 +19,15 @@ button:hover { background: #eff6f2; }
 button.primary { background: #17684f; border-color: #17684f; color: white; }
 button.primary:hover { background: #10513c; }
 button:disabled { opacity: .6; cursor: default; }
-.projects { display: flex; gap: 10px; flex-wrap: wrap; }
-.projects button { text-align: left; min-width: 180px; }
-.projects button[aria-pressed=true] { border-color: #17684f; background: #e5f4ed; }
-.projects span { display: block; margin-top: 5px; font-size: 13px; color: #4a6259; }
+.projects { display: grid; gap: 10px; }
+.project-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; }
+.project-link { text-align: left; overflow-wrap: anywhere; }
+.project-link[aria-pressed=true] { border-color: #17684f; background: #e5f4ed; }
+.project-link span { display: block; margin-top: 5px; font-size: 13px; color: #4a6259; }
+.form-actions, .run-status { margin-top: 14px; }
+.run-status, .history li { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.history { display: grid; gap: 8px; padding-left: 0; }
+.history time { color: #4a6259; font-size: 13px; }
 .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 14px; }
 label { display: grid; gap: 5px; font-size: 13px; font-weight: 600; }
 input { font: inherit; color: #172521; padding: 8px; border: 1px solid #abbeb5; border-radius: 6px; width: 100%; }

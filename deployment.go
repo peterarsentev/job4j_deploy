@@ -13,6 +13,7 @@ import (
 
 type deployment struct {
 	ComposeFile, ComposeProject string
+	Manual                      bool
 	RollbackSafe                bool
 	ReadyTimeout                time.Duration
 	Images                      []releaseImage

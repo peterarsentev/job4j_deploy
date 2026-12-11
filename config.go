@@ -31,6 +31,8 @@ type serverConfig struct {
 
 type config struct {
 	ID             int64    `json:"id,omitempty"`
+	Name           string   `json:"name,omitempty"`
+	RepositorySSH  string   `json:"repository_ssh,omitempty"`
 	Enabled        bool     `json:"enabled"`
 	GitHubRepo     string   `json:"github_repository"`
 	SSH            bool     `json:"ssh"`
@@ -108,9 +110,6 @@ func loadConfig(filename string) (serverConfig, error) {
 	}
 	if len(cfg.AdminToken) < 24 {
 		return cfg, errors.New("JOB4J_ADMIN_TOKEN must contain at least 24 characters")
-	}
-	if cfg.WebhookSecret == "" {
-		return cfg, errors.New("JOB4J_WEBHOOK_SECRET is required")
 	}
 	if (cfg.TelegramToken == "") != (cfg.TelegramChat == "") {
 		return cfg, errors.New("JOB4J_TELEGRAM_CHAT and JOB4J_TELEGRAM_TOKEN must be configured together")

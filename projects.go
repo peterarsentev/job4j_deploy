@@ -2,13 +2,37 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"regexp"
 	"strings"
 )
 
 var errImageInUse = errors.New("image is assigned to another project")
+var repositorySSH = regexp.MustCompile(`^(?:git@github\.com:|ssh://git@github\.com(?:\:22)?/)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$`)
+
+func manualProject(name, remote string) (config, error) {
+	name, remote = strings.TrimSpace(name), strings.TrimSpace(remote)
+	if name == "" || len([]rune(name)) > 100 {
+		return config{}, errors.New("project name must contain 1–100 characters")
+	}
+	match := repositorySSH.FindStringSubmatch(remote)
+	if match == nil {
+		return config{}, errors.New("use a GitHub SSH link such as git@github.com:owner/repository.git")
+	}
+	repository := strings.ToLower(strings.TrimSuffix(match[1], ".git"))
+	if !githubRepoName.MatchString(repository) || strings.HasPrefix(repository, ".") || strings.Contains(repository, "/.") {
+		return config{}, errors.New("invalid GitHub repository name")
+	}
+	hash := sha256.Sum256([]byte(repository))
+	return config{
+		Name: name, RepositorySSH: remote, GitHubRepo: repository,
+		ComposeProject: fmt.Sprintf("job4j-run-%x", hash[:8]), Enabled: true,
+	}, nil
+}
 
 func scanProject(row interface{ Scan(...any) error }) (config, error) {
 	var cfg config
@@ -48,7 +72,9 @@ func (s *store) project(ctx context.Context, id int64) (config, error) {
 
 func (s *store) repository(ctx context.Context, name string) (int64, error) {
 	var id int64
-	err := s.QueryRowContext(ctx, "SELECT id FROM projects WHERE github_repository = $1 AND enabled", strings.ToLower(name)).Scan(&id)
+	err := s.QueryRowContext(ctx, `
+		SELECT id FROM projects
+		WHERE github_repository = $1 AND enabled AND NOT jsonb_exists(settings, 'repository_ssh')`, strings.ToLower(name)).Scan(&id)
 	return id, err
 }
 
